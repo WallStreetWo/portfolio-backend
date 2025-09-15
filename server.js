@@ -5,33 +5,38 @@ const express = require('express');
 const nodemailer = require('nodemailer');
 const cors = require('cors');
 
-console.log('SMTP host:', process.env.SMTP_HOST);
-
 const app = express();
 const port = process.env.PORT || 3000;
 
-// Parse JSON
+// ---------- Middleware ----------
 app.use(express.json());
 
-// CORS: allow all in dev; restrict in prod via ALLOWED_ORIGIN
+// CORS: allow all if ALLOWED_ORIGIN not set; otherwise accept a comma-list
 const allowed = process.env.ALLOWED_ORIGIN
   ? process.env.ALLOWED_ORIGIN.split(',').map(s => s.trim())
   : true;
 app.use(cors({ origin: allowed }));
 
-// Serve static frontend
+// Serve the static frontend from /public
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Helpers
+// ---------- Helpers ----------
 const isEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || '').trim());
 const sanitize = (s = '') => String(s).trim();
 
-// Nodemailer transport
+const escapeHtml = (s = '') =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const escapeAttr = escapeHtml;
+
+// ---------- Mail Transport ----------
 const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: Number(process.env.SMTP_PORT || 587),
-  secure: false,
-  auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+  host: process.env.SMTP_HOST,                  // e.g. smtp.sendgrid.net
+  port: Number(process.env.SMTP_PORT || 587),   // 587 for STARTTLS
+  secure: false,                                // STARTTLS
+  auth: {
+    user: process.env.SMTP_USER,                // 'apikey' for SendGrid
+    pass: process.env.SMTP_PASS,                // your SendGrid API key
+  },
 });
 
 transporter.verify((error, success) => {
@@ -39,7 +44,7 @@ transporter.verify((error, success) => {
   else console.log('SMTP ready:', success);
 });
 
-// API: send email
+// ---------- Routes ----------
 app.post('/send-email', async (req, res) => {
   let { name, email, message } = req.body || {};
   name = sanitize(name);
@@ -57,17 +62,38 @@ app.post('/send-email', async (req, res) => {
   }
 
   try {
-    const FROM = process.env.FROM_EMAIL;  
-    const TO   = process.env.CONTACT_TO || FROM;
+    const FROM = process.env.FROM_EMAIL;                 // must be a verified sender
+    const TO   = process.env.CONTACT_TO || FROM;         // your inbox
+
     const mailOptions = {
       from: `"Portfolio Contact" <${FROM}>`,
       to: TO,
       replyTo: `"${name}" <${email}>`,
-      subject: `Portfolio message from ${name} — ${Date.now()}`,
-      text: `Name: ${name}\nEmail: ${email}\nMessage:\n${message}`,
-      html: `<p><strong>Name:</strong> ${name}</p>
-             <p><strong>Email:</strong> ${email}</p>
-             <p><strong>Message:</strong><br/>${message.replace(/\n/g, '<br/>')}</p>`
+      subject: `New portfolio message: ${name}`,          // ← no timestamp
+      text: `Name: ${name}\nEmail: ${email}\nMessage:\n${message}`, // plain-text fallback
+      html: `
+        <div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;line-height:1.6;color:#111">
+          <h2 style="margin:0 0 12px">New portfolio message</h2>
+          <p style="margin:0 0 16px">You’ve received a new message from your website:</p>
+
+          <table role="presentation" cellspacing="0" cellpadding="8" style="width:100%;max-width:560px;border-collapse:collapse;background:#f8f9fb;border:1px solid #eceff3">
+            <tr>
+              <td style="width:120px;font-weight:600;border-bottom:1px solid #eceff3">Name</td>
+              <td style="border-bottom:1px solid #eceff3">${escapeHtml(name)}</td>
+            </tr>
+            <tr>
+              <td style="font-weight:600;border-bottom:1px solid #eceff3">Email</td>
+              <td style="border-bottom:1px solid #eceff3"><a href="mailto:${escapeAttr(email)}">${escapeHtml(email)}</a></td>
+            </tr>
+            <tr>
+              <td style="font-weight:600;vertical-align:top">Message</td>
+              <td>${escapeHtml(message).replace(/\n/g, '<br>')}</td>
+            </tr>
+          </table>
+
+          <p style="margin:16px 0 0;color:#555;font-size:12px">Sent from Ndabenhle Sithole — Portfolio</p>
+        </div>
+      `,
     };
 
     const info = await transporter.sendMail(mailOptions);
@@ -79,18 +105,18 @@ app.post('/send-email', async (req, res) => {
   }
 });
 
-// Health check
+// Simple health check for uptime monitors
 app.get('/health', (_req, res) => res.json({ ok: true }));
 
-// Fallback (optional)
+// SPA fallback: serve index.html for unmatched GETs
 app.use((req, res, next) => {
-  // Only handle unmatched GET requests as SPA fallback
   if (req.method === 'GET') {
-    return res.sendFile(require('path').join(__dirname, 'public', 'index.html'));
+    return res.sendFile(path.join(__dirname, 'public', 'index.html'));
   }
   next();
 });
 
+// ---------- Start ----------
 app.listen(port, () => {
   console.log(`Server listening at http://localhost:${port}`);
 });
